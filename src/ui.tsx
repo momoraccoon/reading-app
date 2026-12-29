@@ -67,13 +67,35 @@ export function Progress({ value, title }: { value: number; title: string }) {
   )
 }
 
+/**
+ * Holds the page still while a sheet is open. On iPhone a drag on the sheet can
+ * otherwise scroll the page behind it, and take the sheet off the screen.
+ */
+function lockPage() {
+  const y = window.scrollY
+  const place = location.hash
+  const { style } = document.body
+  style.position = 'fixed'
+  style.top = `${-y}px`
+  style.width = '100%'
+  window.scrollTo(0, 0)
+  return () => {
+    style.position = style.top = style.width = ''
+    window.scrollTo(0, location.hash === place ? y : 0)
+  }
+}
+
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = ref.current!
+    const unlock = lockPage()
     dialog.showModal()
-    dialog.focus()
-    return () => dialog.close()
+    dialog.focus({ preventScroll: true })
+    return () => {
+      dialog.close()
+      unlock()
+    }
   }, [])
   return (
     <dialog ref={ref} className="sheet" tabIndex={-1} aria-label={title}
