@@ -1,0 +1,30 @@
+{
+  "name": "reading-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && tsc -p worker && vite build",
+    "server": "wrangler dev --port 8787",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@fontsource-variable/jost": "^5.3.1",
+    "@fontsource-variable/literata": "^5.3.1",
+    "@fontsource/cormorant-garamond": "^5.3.1",
+    "dompurify": "^3.5.2",
+    "fflate": "^0.8.4",
+    "idb": "^8.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "wrangler": "^4.177.0"
+  }
+}
