@@ -63,3 +63,49 @@ export function readSelection(root: HTMLElement): Picked | null {
   copy.querySelectorAll('p, div, li, br, h1, h2, h3, h4, blockquote').forEach((el) => el.after(' '))
   return { text: copy.textContent!.replace(/\s+/g, ' ').trim(), start, end: start + text.length }
 }
+
+/** The first character the reader can see, given a test for "this is before the visible part". */
+export function firstVisible(root: HTMLElement, isBefore: (r: DOMRect) => boolean): number | null {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  const hidden = (node: Text, i: number) => {
+    range.setStart(node, i)
+    range.setEnd(node, i + 1)
+    const rects = range.getClientRects()
+    return !rects.length || isBefore(rects[0])
+  }
+  let at = 0
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    const end = node.data.trimEnd().length
+    if (end && !hidden(node, end - 1)) {
+      let low = 0
+      let high = end - 1
+      while (low < high) {
+        const mid = (low + high) >> 1
+        if (hidden(node, mid)) low = mid + 1
+        else high = mid
+      }
+      return at + low
+    }
+    at += node.length
+  }
+  return null
+}
+
+/** Where a character is on screen now. */
+export function rectOf(root: HTMLElement, offset: number): DOMRect | null {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let at = 0
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (offset < at + node.length) {
+      const range = document.createRange()
+      range.setStart(node, offset - at)
+      range.setEnd(node, offset - at + 1)
+      return range.getClientRects()[0] ?? null
+    }
+    at += node.length
+  }
+  return null
+}

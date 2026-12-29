@@ -18,7 +18,8 @@ export type Book = {
   addedAt: number
   openedAt: number
   progress: number
-  position: { chapter: number; at: number }
+  /** `at` is how far through the chapter; `char` pins the exact spot when the layout changes. */
+  position: { chapter: number; at: number; char?: number }
   hasFile: boolean
   cover?: Cover
   /** Link to a soundtrack on YouTube, Spotify or Apple Music. */

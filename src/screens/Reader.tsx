@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { css, EMOTIONS, type EmotionId } from '../moods'
-import { readSelection, renderChapter, type Picked } from '../reader-dom'
+import { firstVisible, readSelection, rectOf, renderChapter, type Picked } from '../reader-dom'
 import { back, go } from '../router'
 import { AMBIENT, playAmbient, setVolume, stopAmbient, toEmbed, useAmbient } from '../sound'
 import { getContent, newId, removeMark, saveMark, updateBook, useStore, type Book, type Content, type Mark } from '../store'
-import { Icon, Sheet, toast } from '../ui'
+import { Icon, Segmented, Sheet, toast } from '../ui'
 
-type Target = { at?: number; anchor?: string; mark?: string }
-type Look = { size: number; theme: 'night' | 'paper' }
+type Target = { at?: number; char?: number; anchor?: string; mark?: string }
+type Look = { size: number; theme: 'night' | 'paper'; mode: 'pages' | 'scroll' }
+const DEFAULT_LOOK: Look = { size: 19, theme: 'night', mode: 'pages' }
+/** When scrolling, where the current line sits: just under the top bar. */
+const LINE_TOP = 64
 
 function savedLook(): Look {
   try {
-    return { size: 19, theme: 'night', ...JSON.parse(localStorage.getItem('look') ?? '{}') }
+    return { ...DEFAULT_LOOK, ...JSON.parse(localStorage.getItem('look') ?? '{}') }
   } catch {
-    return { size: 19, theme: 'night' }
+    return DEFAULT_LOOK
   }
 }
 
@@ -46,35 +49,122 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
   const [editing, setEditing] = useState<string | null>(null)
   const [returnTo, setReturnTo] = useState<{ chapter: number; at: number } | null>(null)
   const [playerOpen, setPlayerOpen] = useState(false)
+  const [shown, setShown] = useState({ page: 1, of: 1 })
+  const [barOnTop, setBarOnTop] = useState(false)
+  const paged = look.mode === 'pages'
   const ambient = useAmbient()
 
   const scroller = useRef<HTMLDivElement>(null)
+  const flow = useRef<HTMLDivElement>(null)
+  const snaps = useRef<HTMLDivElement>(null)
   const article = useRef<HTMLElement>(null)
-  const target = useRef<Target | null>(opening ? { mark: opening.id } : { at: book.position.at })
+  const page = useRef(0)
+  const pages = useRef(1)
+  const turning = useRef(0)
+  const landing = useRef(0)
+  const anchor = useRef<number | null>(null)
+  const placedAt = useRef(0)
+  const touch = useRef<{ x: number; y: number; page: number } | null>(null)
+  const target = useRef<Target | null>(opening ? { mark: opening.id } : { at: book.position.at, char: book.position.char })
   const finished = useRef(false)
-  const lastTop = useRef(0)
+  const lastSpot = useRef(0)
 
   const total = useMemo(() => content.chapters.reduce((n, c) => n + c.length, 0), [content])
   const before = useMemo(() => content.chapters.slice(0, chapter).reduce((n, c) => n + c.length, 0), [content, chapter])
   const marks = useMemo(() => bookMarks.filter((m) => m.chapter === chapter), [bookMarks, chapter])
   const edited = marks.find((m) => m.id === editing)
 
+  /** Lays the chapter out as pages (when paged) and returns how many there are. */
+  const measure = useCallback(() => {
+    const el = scroller.current!
+    const box = flow.current!
+    if (!paged) {
+      box.removeAttribute('style')
+      snaps.current!.replaceChildren()
+      return 1
+    }
+    const width = el.clientWidth
+    const { paddingTop, paddingBottom } = getComputedStyle(el)
+    const height = el.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom)
+    const side = Math.max(24, Math.round((width - 640) / 2))
+    box.style.cssText = `height:${height}px;margin:0 ${side}px;column-width:${width - side * 2}px;column-gap:${side * 2}px;--page-height:${height}px`
+    const count = Math.max(1, Math.round((box.scrollWidth + side * 2) / width))
+    // Invisible stops, one per page, that a swipe settles on.
+    snaps.current!.replaceChildren(...Array.from({ length: count }, (_, n) => {
+      const stop = document.createElement('i')
+      stop.style.cssText = `left:${n * width}px;width:${width}px`
+      return stop
+    }))
+    pages.current = count
+    return count
+  }, [paged])
+
+  const showPage = useCallback(() => {
+    const next = { page: page.current + 1, of: pages.current }
+    setShown((s) => (s.page === next.page && s.of === next.of ? s : next))
+  }, [])
+
   const where = useCallback(() => {
     const el = scroller.current
-    const room = el ? el.scrollHeight - el.clientHeight : 0
-    return room > 0 ? Math.min(1, Math.max(0, el!.scrollTop / room)) : 0
+    if (!el) return 0
+    if (paged) return pages.current > 1 ? page.current / (pages.current - 1) : 0
+    const room = el.scrollHeight - el.clientHeight
+    return room > 0 ? Math.min(1, Math.max(0, el.scrollTop / room)) : 0
+  }, [paged])
+
+  const visibleChar = useCallback(() => {
+    const box = scroller.current!.getBoundingClientRect()
+    return firstVisible(article.current!, paged ? (r) => r.left < box.left : (r) => r.bottom <= box.top + LINE_TOP)
+  }, [paged])
+
+  const stopTurning = useCallback(() => {
+    cancelAnimationFrame(turning.current)
+    clearTimeout(landing.current)
+    turning.current = 0
+    scroller.current?.style.removeProperty('scroll-snap-type')
   }, [])
+  useEffect(() => stopTurning, [stopTurning])
+
+  /** Moves to a place without animation. */
+  const place = useCallback((goal: Target) => {
+    stopTurning()
+    const el = scroller.current!
+    const count = measure()
+    const box = el.getBoundingClientRect()
+    let node: Element | null | undefined
+    if (goal.mark) node = article.current?.querySelector(`[data-mark="${CSS.escape(goal.mark)}"]`)
+    if (goal.anchor) node = article.current?.querySelector(`[id="${CSS.escape(goal.anchor)}"], [name="${CSS.escape(goal.anchor)}"]`)
+    const rect = node ? (node.getClientRects()[0] ?? node.getBoundingClientRect())
+      : goal.char && goal.at !== 0 ? rectOf(article.current!, goal.char) : null
+    if (paged) {
+      const wanted = rect ? Math.floor((rect.left - box.left + el.scrollLeft) / el.clientWidth) : Math.round((goal.at ?? 0) * (count - 1))
+      page.current = Math.min(count - 1, Math.max(0, wanted))
+      el.scrollTo({ left: page.current * el.clientWidth, top: 0, behavior: 'instant' })
+    } else {
+      const lead = goal.mark ? el.clientHeight / 3 : LINE_TOP
+      el.scrollTo({ left: 0, top: rect ? el.scrollTop + rect.top - box.top - lead : (goal.at ?? 0) * (el.scrollHeight - el.clientHeight), behavior: 'instant' })
+    }
+    lastSpot.current = placedAt.current = paged ? el.scrollLeft : el.scrollTop
+    anchor.current = rect && goal.char ? goal.char : visibleChar()
+    showPage()
+  }, [measure, paged, showPage, stopTurning, visibleChar])
 
   const save = useCallback(() => {
     // Until the saved place is restored, the scroll position means nothing.
-    if (finished.current || target.current) return
+    if (finished.current || target.current || !scroller.current) return
+    const spot = paged ? scroller.current.scrollLeft : scroller.current.scrollTop
+    // Keep the exact character unless the reader really moved, so resizing never drifts.
+    if (Math.abs(spot - placedAt.current) > 2) {
+      anchor.current = visibleChar()
+      placedAt.current = spot
+    }
     const at = where()
     const progress = Math.min(0.99, (before + at * content.chapters[chapter].length) / total)
     void updateBook(book.id, {
-      position: { chapter, at },
+      position: { chapter, at, char: anchor.current ?? undefined },
       ...(book.shelf === 'finished' ? {} : { progress }),
     })
-  }, [where, before, content, chapter, total, book.id, book.shelf])
+  }, [where, visibleChar, paged, before, content, chapter, total, book.id, book.shelf])
 
   useEffect(() => {
     void updateBook(book.id, { openedAt: Date.now(), ...(book.shelf === 'want' ? { shelf: 'reading' as const } : {}) })
@@ -86,16 +176,8 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
   }, [])
 
   const settle = useCallback(() => {
-    const el = scroller.current
-    const goal = target.current
-    if (!el || !goal) return
-    let node: Element | null | undefined
-    if (goal.mark) node = article.current?.querySelector(`[data-mark="${CSS.escape(goal.mark)}"]`)
-    if (goal.anchor) node = article.current?.querySelector(`[id="${CSS.escape(goal.anchor)}"], [name="${CSS.escape(goal.anchor)}"]`)
-    if (node) node.scrollIntoView({ block: goal.mark ? 'center' : 'start' })
-    else el.scrollTop = (goal.at ?? 0) * (el.scrollHeight - el.clientHeight)
-    lastTop.current = el.scrollTop
-  }, [])
+    if (target.current) place(target.current)
+  }, [place])
 
   // Show the chapter, then go to the saved place once fonts and pictures have their size.
   useLayoutEffect(() => {
@@ -115,13 +197,14 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [content, chapter])
 
+  const laidOut = useRef<Look | null>(null)
   const painted = useRef(marks)
   useLayoutEffect(() => {
     if (painted.current === marks) return
     painted.current = marks
-    const top = scroller.current!.scrollTop
+    const { scrollTop, scrollLeft } = scroller.current!
     renderChapter(article.current!, content.chapters[chapter].html, content.images, marks)
-    if (!target.current) scroller.current!.scrollTop = top
+    if (!target.current) scroller.current!.scrollTo({ top: scrollTop, left: scrollLeft, behavior: 'instant' })
   }, [marks, content, chapter])
 
   useEffect(() => {
@@ -130,10 +213,15 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     const onScroll = () => {
       clearTimeout(timer)
       timer = window.setTimeout(save, 350)
-      const delta = el.scrollTop - lastTop.current
+      const spot = paged ? el.scrollLeft : el.scrollTop
+      if (paged && !turning.current) {
+        page.current = Math.min(pages.current - 1, Math.max(0, Math.round(spot / el.clientWidth)))
+        showPage()
+      }
+      const delta = spot - lastSpot.current
       if (Math.abs(delta) > 24) {
-        if (!target.current) setChrome(delta < 0)
-        lastTop.current = el.scrollTop
+        if (!target.current) setChrome(!paged && delta < 0)
+        lastSpot.current = spot
       }
     }
     const flush = () => document.visibilityState === 'hidden' && save()
@@ -146,7 +234,22 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
       document.removeEventListener('visibilitychange', flush)
       window.removeEventListener('pagehide', save)
     }
-  }, [save])
+  }, [save, paged, showPage])
+
+  // New text size, reading mode, rotation or the music player: same words, new layout.
+  useLayoutEffect(() => {
+    const again = () => place(target.current ?? { char: anchor.current ?? undefined, at: anchor.current === null ? where() : undefined })
+    let size = ''
+    const observer = new ResizeObserver(([entry]) => {
+      const next = `${Math.round(entry.contentRect.width)}x${Math.round(entry.contentRect.height)}`
+      if (size && size !== next) again()
+      size = next
+    })
+    observer.observe(scroller.current!)
+    if (laidOut.current && laidOut.current !== look) again()
+    laidOut.current = look
+    return () => observer.disconnect()
+  }, [look, place, where])
 
   useEffect(() => {
     let timer = 0
@@ -156,12 +259,76 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
       // Tapping a mood clears the selection first on iPhone, so let go of it slowly.
       timer = window.setTimeout(() => {
         setPicked(next)
-        if (next) setEditing(null)
+        if (next) {
+          setEditing(null)
+          keepInView(getSelection()!.getRangeAt(0).getBoundingClientRect())
+        }
       }, next ? 120 : 450)
     }
     document.addEventListener('selectionchange', onChange)
     return () => { clearTimeout(timer); document.removeEventListener('selectionchange', onChange) }
   }, [])
+
+  /** The mood bar moves up when it would cover the words being marked. */
+  function keepInView(rect: DOMRect) {
+    setBarOnTop(rect.bottom > window.innerHeight - 190 && rect.top > 200)
+  }
+
+  function turn(by: 1 | -1) {
+    const el = scroller.current!
+    const next = page.current + by
+    if (next < 0) {
+      if (chapter > 0) open(chapter - 1, { at: 1 })
+    } else if (next >= pages.current) {
+      if (chapter < last) open(chapter + 1)
+    } else {
+      page.current = next
+      showPage()
+      stopTurning()
+      const from = el.scrollLeft
+      const to = next * el.clientWidth
+      const time = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280
+      const start = performance.now()
+      el.style.scrollSnapType = 'none'
+      const step = (now: number) => {
+        const t = time ? Math.min(1, Math.max(0, (now - start) / time)) : 1
+        el.scrollLeft = from + (to - from) * (1 - (1 - t) ** 3)
+        if (t < 1) turning.current = requestAnimationFrame(step)
+        else stopTurning()
+      }
+      turning.current = requestAnimationFrame(step)
+      // The browser may skip animation frames; the page still has to arrive.
+      landing.current = window.setTimeout(() => {
+        el.scrollLeft = to
+        stopTurning()
+      }, time + 120)
+    }
+  }
+
+  // Within a chapter the page follows the finger by itself; past its first or last page we change chapter.
+  function onTouchEnd(e: React.TouchEvent) {
+    const from = touch.current
+    touch.current = null
+    if (!paged || !from || !getSelection()?.isCollapsed || marking) return
+    const dx = e.changedTouches[0].clientX - from.x
+    const dy = e.changedTouches[0].clientY - from.y
+    if (Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+    if (dx < 0 && from.page === pages.current - 1) turn(1)
+    if (dx > 0 && from.page === 0) turn(-1)
+  }
+
+  useEffect(() => {
+    if (!paged || sheet) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      const by = ['ArrowRight', 'PageDown'].includes(e.key) ? 1 : ['ArrowLeft', 'PageUp'].includes(e.key) ? -1 : 0
+      if (!by) return
+      e.preventDefault()
+      turn(by)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
 
   function open(next: number, goal: Target = { at: 0 }) {
     setPicked(null)
@@ -170,20 +337,16 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     target.current = goal
     if (next === chapter) {
       settle()
+      placedAt.current = -9
       target.current = null
       save()
     } else setChapter(next)
   }
 
   function changeLook(patch: Partial<Look>) {
-    const at = where()
     const next = { ...savedLook(), ...patch }
     localStorage.setItem('look', JSON.stringify(next))
     setLook(next)
-    requestAnimationFrame(() => {
-      const el = scroller.current
-      if (el) el.scrollTop = at * (el.scrollHeight - el.clientHeight)
-    })
   }
 
   function onTap(e: React.MouseEvent) {
@@ -195,11 +358,18 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
       open(Number(to), anchor ? { anchor } : { at: 0 })
       return
     }
-    if (el.closest('a')) return
+    if (el.closest('a, button')) return
     if (!getSelection()?.isCollapsed || picked) return
     const mark = el.closest<HTMLElement>('[data-mark]')?.dataset.mark
-    if (mark) setEditing(mark)
-    else if (editing) setEditing(null)
+    if (mark) {
+      keepInView(el.getBoundingClientRect())
+      setEditing(mark)
+      return
+    }
+    if (editing) return setEditing(null)
+    const x = e.clientX / window.innerWidth
+    if (paged && x < 0.25) turn(-1)
+    else if (paged && x > 0.75) turn(1)
     else setChrome((c) => !c)
   }
 
@@ -236,17 +406,23 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
         <button className={`icon ${ambient.playing || playerOpen ? 'on' : ''}`} onClick={() => setSheet('music')} aria-label="Music"><Icon name="music" /></button>
       </header>
 
-      <div className="reader-scroll" ref={scroller} tabIndex={-1}>
-        <article ref={article} onClick={onTap} />
-        <footer className="reader-end">
+      <div className={`reader-scroll ${paged ? 'paged' : ''}`} ref={scroller} tabIndex={-1} onClick={onTap}
+        onTouchStart={(e) => { stopTurning(); touch.current = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, page: page.current } : null }}
+        onTouchEnd={onTouchEnd}>
+        <div ref={flow} className="flow">
+        <article ref={article} />
+        {(!paged || chapter === last) && <footer className="reader-end">
           {chapter < last ? (
             <button className="button primary" onClick={() => open(chapter + 1)}>Next chapter</button>
           ) : (
             <button className="button primary" onClick={finish}>Finish book</button>
           )}
-          {chapter > 0 && <button className="button" onClick={() => open(chapter - 1)}>Previous chapter</button>}
-        </footer>
+          {!paged && chapter > 0 && <button className="button" onClick={() => open(chapter - 1)}>Previous chapter</button>}
+        </footer>}
+        </div>
+        <div ref={snaps} className="snaps" aria-hidden="true" />
       </div>
+      {paged && <p className="page-number">{shown.page} of {shown.of}<span> in this chapter</span></p>}
 
       {returnTo && (
         <button className="return" onClick={() => { open(returnTo.chapter, { at: returnTo.at }); setReturnTo(null) }}>
@@ -263,7 +439,7 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
       )}
 
       {marking && (
-        <div className="mood-bar" role="group" aria-label="Mark how this feels">
+        <div className={`mood-bar ${barOnTop ? 'on-top' : ''}`} role="group" aria-label="Mark how this feels">
           <p>{edited ? 'Change this mark' : 'How does this feel?'}</p>
           <div className="mood-choices">
             {EMOTIONS.map((e) => (
@@ -297,6 +473,8 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
       {sheet === 'look' && (
         <Sheet title="Text" onClose={() => setSheet(null)}>
           <div className="stack">
+            <Segmented label="Reading mode" value={look.mode} onChange={(mode) => changeLook({ mode })}
+              options={[['pages', 'Pages'], ['scroll', 'Scroll']]} />
             <div className="stepper">
               <button className="button" disabled={look.size <= 15} onClick={() => changeLook({ size: look.size - 2 })} aria-label="Smaller text"><span style={{ fontSize: 15 }}>A</span></button>
               <button className="button" disabled={look.size >= 31} onClick={() => changeLook({ size: look.size + 2 })} aria-label="Larger text"><span style={{ fontSize: 24 }}>A</span></button>
