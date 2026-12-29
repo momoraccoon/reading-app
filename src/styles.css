@@ -195,14 +195,12 @@ mark { color: inherit; background: color-mix(in srgb, var(--mood) 27%, transpare
 .paper .sheet { --line: rgb(239 230 211 / 0.13); --accent: #dba66c; }
 .paper .sheet .button.primary { background: var(--sand); color: #1a150c; border-color: var(--sand); }
 
-/* Page by page: the chapter flows into screen-wide columns that a swipe moves through. */
+/* Page by page: the chapter flows into screen-wide columns, and the whole strip slides. */
 .reader-scroll.paged {
-  position: relative; overflow: auto hidden; overscroll-behavior: none; scroll-snap-type: x mandatory; scrollbar-width: none;
+  overflow: hidden; touch-action: pinch-zoom;
   padding: calc(var(--top) + 66px) 0 calc(var(--bottom) + 46px);
 }
-.reader-scroll.paged::-webkit-scrollbar { display: none; }
-.paged .flow { column-fill: auto; }
-.paged .snaps i { position: absolute; top: 0; height: 1px; scroll-snap-align: start; scroll-snap-stop: always; pointer-events: none; }
+.paged .flow { column-fill: auto; will-change: transform; }
 .paged article { max-width: none; margin: 0; orphans: 2; widows: 2; }
 .paged article :is(h1, h2, h3, h4) { break-after: avoid; }
 .paged article :is(img, figure) { break-inside: avoid; }

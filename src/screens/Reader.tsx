@@ -11,6 +11,10 @@ type Look = { size: number; theme: 'night' | 'paper'; mode: 'pages' | 'scroll' }
 const DEFAULT_LOOK: Look = { size: 19, theme: 'night', mode: 'pages' }
 /** When scrolling, where the current line sits: just under the top bar. */
 const LINE_TOP = 64
+/** A tapped page eases in and out; a swiped one keeps the speed of the finger, then settles. */
+const TAP_GLIDE = 'transform 520ms cubic-bezier(0.4, 0.05, 0.15, 1)'
+const swipeGlide = (distance: number, speed: number) =>
+  `transform ${Math.round(Math.min(620, Math.max(380, (2.6 * distance) / Math.max(speed, 0.01))))}ms cubic-bezier(0.25, 0.65, 0.2, 1)`
 
 function savedLook(): Look {
   try {
@@ -56,15 +60,16 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
 
   const scroller = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
-  const snaps = useRef<HTMLDivElement>(null)
   const article = useRef<HTMLElement>(null)
   const page = useRef(0)
   const pages = useRef(1)
-  const turning = useRef(0)
-  const landing = useRef(0)
+  const saveTimer = useRef(0)
+  const entering = useRef(0)
   const anchor = useRef<number | null>(null)
   const placedAt = useRef(0)
-  const touch = useRef<{ x: number; y: number; page: number } | null>(null)
+  const drag = useRef<{ x: number; y: number; from: number; moving: boolean; track: { x: number; t: number }[] } | null>(null)
+  const draggedAt = useRef(0)
+  const wheel = useRef({ sum: 0, until: 0 })
   const target = useRef<Target | null>(opening ? { mark: opening.id } : { at: book.position.at, char: book.position.char })
   const finished = useRef(false)
   const lastSpot = useRef(0)
@@ -80,7 +85,6 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     const box = flow.current!
     if (!paged) {
       box.removeAttribute('style')
-      snaps.current!.replaceChildren()
       return 1
     }
     const width = el.clientWidth
@@ -89,12 +93,6 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     const side = Math.max(24, Math.round((width - 640) / 2))
     box.style.cssText = `height:${height}px;margin:0 ${side}px;column-width:${width - side * 2}px;column-gap:${side * 2}px;--page-height:${height}px`
     const count = Math.max(1, Math.round((box.scrollWidth + side * 2) / width))
-    // Invisible stops, one per page, that a swipe settles on.
-    snaps.current!.replaceChildren(...Array.from({ length: count }, (_, n) => {
-      const stop = document.createElement('i')
-      stop.style.cssText = `left:${n * width}px;width:${width}px`
-      return stop
-    }))
     pages.current = count
     return count
   }, [paged])
@@ -113,21 +111,20 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
   }, [paged])
 
   const visibleChar = useCallback(() => {
-    const box = scroller.current!.getBoundingClientRect()
-    return firstVisible(article.current!, paged ? (r) => r.left < box.left : (r) => r.bottom <= box.top + LINE_TOP)
+    // Measured from the flow itself, so it is right even while a page is still gliding.
+    const pageLeft = flow.current!.getBoundingClientRect().left + page.current * scroller.current!.clientWidth - 1
+    const top = scroller.current!.getBoundingClientRect().top + LINE_TOP
+    return firstVisible(article.current!, paged ? (r) => r.left < pageLeft : (r) => r.bottom <= top)
   }, [paged])
 
-  const stopTurning = useCallback(() => {
-    cancelAnimationFrame(turning.current)
-    clearTimeout(landing.current)
-    turning.current = 0
-    scroller.current?.style.removeProperty('scroll-snap-type')
+  /** Slides the chapter so the current page is on screen, plus `pull` pixels while a finger holds it. */
+  const slide = useCallback((transition = 'none', pull = 0) => {
+    flow.current!.style.transition = transition
+    flow.current!.style.transform = `translate3d(${pull - page.current * scroller.current!.clientWidth}px, 0, 0)`
   }, [])
-  useEffect(() => stopTurning, [stopTurning])
 
   /** Moves to a place without animation. */
   const place = useCallback((goal: Target) => {
-    stopTurning()
     const el = scroller.current!
     const count = measure()
     const box = el.getBoundingClientRect()
@@ -137,22 +134,24 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     const rect = node ? (node.getClientRects()[0] ?? node.getBoundingClientRect())
       : goal.char && goal.at !== 0 ? rectOf(article.current!, goal.char) : null
     if (paged) {
-      const wanted = rect ? Math.floor((rect.left - box.left + el.scrollLeft) / el.clientWidth) : Math.round((goal.at ?? 0) * (count - 1))
+      const wanted = rect ? Math.floor((rect.left - box.left) / el.clientWidth) : Math.round((goal.at ?? 0) * (count - 1))
       page.current = Math.min(count - 1, Math.max(0, wanted))
-      el.scrollTo({ left: page.current * el.clientWidth, top: 0, behavior: 'instant' })
+      el.scrollTo({ left: 0, top: 0, behavior: 'instant' })
+      slide()
     } else {
       const lead = goal.mark ? el.clientHeight / 3 : LINE_TOP
       el.scrollTo({ left: 0, top: rect ? el.scrollTop + rect.top - box.top - lead : (goal.at ?? 0) * (el.scrollHeight - el.clientHeight), behavior: 'instant' })
     }
-    lastSpot.current = placedAt.current = paged ? el.scrollLeft : el.scrollTop
+    lastSpot.current = el.scrollTop
+    placedAt.current = paged ? page.current * 100 : el.scrollTop
     anchor.current = rect && goal.char ? goal.char : visibleChar()
     showPage()
-  }, [measure, paged, showPage, stopTurning, visibleChar])
+  }, [measure, paged, showPage, slide, visibleChar])
 
   const save = useCallback(() => {
     // Until the saved place is restored, the scroll position means nothing.
     if (finished.current || target.current || !scroller.current) return
-    const spot = paged ? scroller.current.scrollLeft : scroller.current.scrollTop
+    const spot = paged ? page.current * 100 : scroller.current.scrollTop
     // Keep the exact character unless the reader really moved, so resizing never drifts.
     if (Math.abs(spot - placedAt.current) > 2) {
       anchor.current = visibleChar()
@@ -175,6 +174,9 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const latestSave = useRef(save)
+  useEffect(() => { latestSave.current = save }, [save])
+
   const settle = useCallback(() => {
     if (target.current) place(target.current)
   }, [place])
@@ -184,6 +186,13 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     const root = article.current!
     renderChapter(root, content.chapters[chapter].html, content.images, marks)
     settle()
+    if (entering.current && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      scroller.current!.animate(
+        [{ opacity: 0, transform: `translateX(${entering.current * 48}px)` }, { opacity: 1, transform: 'none' }],
+        { duration: 460, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' },
+      )
+    }
+    entering.current = 0
     let live = true
     const pictures = Array.from(root.querySelectorAll('img'), (i) => i.decode().catch(() => {}))
     void Promise.all([document.fonts.ready, ...pictures]).then(() => {
@@ -202,26 +211,25 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
   useLayoutEffect(() => {
     if (painted.current === marks) return
     painted.current = marks
-    const { scrollTop, scrollLeft } = scroller.current!
+    const { scrollTop } = scroller.current!
     renderChapter(article.current!, content.chapters[chapter].html, content.images, marks)
-    if (!target.current) scroller.current!.scrollTo({ top: scrollTop, left: scrollLeft, behavior: 'instant' })
+    if (!target.current) scroller.current!.scrollTo({ top: scrollTop, behavior: 'instant' })
   }, [marks, content, chapter])
 
   useEffect(() => {
     const el = scroller.current!
-    let timer = 0
     const onScroll = () => {
-      clearTimeout(timer)
-      timer = window.setTimeout(save, 350)
-      const spot = paged ? el.scrollLeft : el.scrollTop
-      if (paged && !turning.current) {
-        page.current = Math.min(pages.current - 1, Math.max(0, Math.round(spot / el.clientWidth)))
-        showPage()
+      if (paged) {
+        // Pages move by sliding; undo any scroll the browser makes on its own, e.g. while selecting.
+        el.scrollLeft = 0
+        return
       }
-      const delta = spot - lastSpot.current
+      clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(save, 350)
+      const delta = el.scrollTop - lastSpot.current
       if (Math.abs(delta) > 24) {
-        if (!target.current) setChrome(!paged && delta < 0)
-        lastSpot.current = spot
+        if (!target.current) setChrome(delta < 0)
+        lastSpot.current = el.scrollTop
       }
     }
     const flush = () => document.visibilityState === 'hidden' && save()
@@ -229,12 +237,12 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     document.addEventListener('visibilitychange', flush)
     window.addEventListener('pagehide', save)
     return () => {
-      clearTimeout(timer)
+      clearTimeout(saveTimer.current)
       el.removeEventListener('scroll', onScroll)
       document.removeEventListener('visibilitychange', flush)
       window.removeEventListener('pagehide', save)
     }
-  }, [save, paged, showPage])
+  }, [save, paged])
 
   // New text size, reading mode, rotation or the music player: same words, new layout.
   useLayoutEffect(() => {
@@ -274,47 +282,87 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
     setBarOnTop(rect.bottom > window.innerHeight - 190 && rect.top > 200)
   }
 
-  function turn(by: 1 | -1) {
-    const el = scroller.current!
+  function turn(by: 1 | -1, glide = TAP_GLIDE) {
     const next = page.current + by
-    if (next < 0) {
-      if (chapter > 0) open(chapter - 1, { at: 1 })
-    } else if (next >= pages.current) {
-      if (chapter < last) open(chapter + 1)
-    } else {
-      page.current = next
-      showPage()
-      stopTurning()
-      const from = el.scrollLeft
-      const to = next * el.clientWidth
-      const time = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280
-      const start = performance.now()
-      el.style.scrollSnapType = 'none'
-      const step = (now: number) => {
-        const t = time ? Math.min(1, Math.max(0, (now - start) / time)) : 1
-        el.scrollLeft = from + (to - from) * (1 - (1 - t) ** 3)
-        if (t < 1) turning.current = requestAnimationFrame(step)
-        else stopTurning()
-      }
-      turning.current = requestAnimationFrame(step)
-      // The browser may skip animation frames; the page still has to arrive.
-      landing.current = window.setTimeout(() => {
-        el.scrollLeft = to
-        stopTurning()
-      }, time + 120)
+    if (next < 0 || next >= pages.current) {
+      if (by < 0 ? chapter > 0 : chapter < last) {
+        entering.current = by
+        open(chapter + by, { at: by < 0 ? 1 : 0 })
+      } else slide(TAP_GLIDE)
+      return
     }
+    page.current = next
+    slide(glide)
+    showPage()
+    setChrome(false)
+    clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => latestSave.current(), 350)
   }
 
-  // Within a chapter the page follows the finger by itself; past its first or last page we change chapter.
+  function onTouchStart(e: React.TouchEvent) {
+    if (!paged) return
+    if (e.touches.length > 1) {
+      if (drag.current?.moving) slide(TAP_GLIDE)
+      drag.current = null
+      return
+    }
+    const { clientX: x, clientY: y } = e.touches[0]
+    drag.current = { x, y, from: 0, moving: false, track: [] }
+  }
+
+  function onTouchMove(e: React.TouchEvent) {
+    const d = drag.current
+    if (!d) return
+    const { clientX: x, clientY: y } = e.touches[0]
+    if (!d.moving) {
+      // Selecting text always wins over turning the page.
+      if (!getSelection()?.isCollapsed) return void (drag.current = null)
+      const far = Math.hypot(x - d.x, y - d.y)
+      if (far < 8) return
+      if (Math.abs(x - d.x) < Math.abs(y - d.y)) return void (drag.current = null)
+      // Take over from wherever the page is, even halfway through a turn.
+      const now = new DOMMatrix(getComputedStyle(flow.current!).transform).m41
+      d.from = now + page.current * scroller.current!.clientWidth
+      d.x = x
+      d.moving = true
+    }
+    d.track.push({ x, t: e.timeStamp })
+    if (d.track.length > 6) d.track.shift()
+    const pull = d.from + x - d.x
+    const atEdge = (pull > 0 && page.current === 0) || (pull < 0 && page.current === pages.current - 1)
+    slide('none', atEdge ? pull * 0.35 : pull)
+  }
+
   function onTouchEnd(e: React.TouchEvent) {
-    const from = touch.current
-    touch.current = null
-    if (!paged || !from || !getSelection()?.isCollapsed || marking) return
-    const dx = e.changedTouches[0].clientX - from.x
-    const dy = e.changedTouches[0].clientY - from.y
-    if (Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.5) return
-    if (dx < 0 && from.page === pages.current - 1) turn(1)
-    if (dx > 0 && from.page === 0) turn(-1)
+    const d = drag.current
+    drag.current = null
+    if (!d?.moving) return
+    draggedAt.current = performance.now()
+    const x = e.changedTouches[0].clientX
+    const width = scroller.current!.clientWidth
+    const pull = d.from + x - d.x
+    const recent = d.track.filter((p) => e.timeStamp - p.t < 100)
+    const time = recent.length ? e.timeStamp - recent[0].t : 0
+    const speed = time > 0 ? (x - recent[0].x) / time : 0
+    const flick = Math.abs(speed) > 0.25 && Math.sign(speed) === Math.sign(pull)
+    const back = Math.abs(speed) > 0.25 && Math.sign(speed) !== Math.sign(pull)
+    if (e.type === 'touchcancel' || back || (!flick && Math.abs(pull) < width * 0.3)) {
+      slide(swipeGlide(Math.abs(pull), Math.abs(speed)))
+      return
+    }
+    turn(pull < 0 ? 1 : -1, swipeGlide(width - Math.min(width, Math.abs(pull)), Math.abs(speed)))
+  }
+
+  /** Two-finger swipes on a trackpad: one page per swipe. */
+  function onWheel(e: React.WheelEvent) {
+    if (!paged || Math.abs(e.deltaX) < Math.abs(e.deltaY)) return
+    const now = performance.now()
+    const w = wheel.current
+    if (now < w.until) return
+    w.sum += e.deltaX
+    if (Math.abs(w.sum) < 40) return
+    turn(w.sum > 0 ? 1 : -1)
+    wheel.current = { sum: 0, until: now + 700 }
   }
 
   useEffect(() => {
@@ -350,6 +398,7 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
   }
 
   function onTap(e: React.MouseEvent) {
+    if (performance.now() - draggedAt.current < 350) return
     const el = e.target as HTMLElement
     const jump = el.closest<HTMLElement>('[data-goto]')?.dataset.goto
     if (jump) {
@@ -407,8 +456,7 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
       </header>
 
       <div className={`reader-scroll ${paged ? 'paged' : ''}`} ref={scroller} tabIndex={-1} onClick={onTap}
-        onTouchStart={(e) => { stopTurning(); touch.current = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, page: page.current } : null }}
-        onTouchEnd={onTouchEnd}>
+        onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd} onWheel={onWheel}>
         <div ref={flow} className="flow">
         <article ref={article} />
         {(!paged || chapter === last) && <footer className="reader-end">
@@ -420,7 +468,6 @@ function Pages({ book, content, markId }: { book: Book; content: Content; markId
           {!paged && chapter > 0 && <button className="button" onClick={() => open(chapter - 1)}>Previous chapter</button>}
         </footer>}
         </div>
-        <div ref={snaps} className="snaps" aria-hidden="true" />
       </div>
       {paged && <p className="page-number">{shown.page} of {shown.of}<span> in this chapter</span></p>}
 
