@@ -44,13 +44,12 @@ export type Mark = {
 }
 export type ClubEvent = {
   id: string
-  key: string
   bookId: string
   title: string
+  bookTitle: string
+  bookAuthor: string
   startsAt: string
   link: string
-  /** Friends who said they're going, as of the last time we were online. */
-  guests: number
 }
 
 interface Schema extends DBSchema {

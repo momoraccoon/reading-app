@@ -1,36 +1,24 @@
 # Reading
 
-A personal reading app (PWA): EPUB reader, your own covers, mood marks and mood maps, book club invites, music while you read.
+A personal reading app you add to your phone's home screen (PWA): EPUB reader, your own covers, mood marks and mood maps, book club invites, music while you read.
 
-Books, covers, marks and reading progress live only on the phone, in the browser's storage. The server stores only book club invites: name, book, small cover, date, call link and an anonymous count of who is going.
+There is no server. Books, covers, marks and clubs live only on your device, in the browser's storage. A book club invite carries its details inside the link itself.
 
-## Run it on this Mac
+## Run it
 
 ```bash
-npm run build
+npm install
 ```
 
 ```bash
-npm run server
+npm run dev
 ```
 
-Then open http://localhost:8787. For live editing, keep the server running and start `npm run dev` in a second terminal.
+Every push to `main` publishes the app to GitHub Pages.
 
-## Put it online
+## Install it on a phone
 
-It runs on a free Cloudflare account. The first time, sign in:
-
-```bash
-npx wrangler login
-```
-
-Then, now and after every change:
-
-```bash
-npm run deploy
-```
-
-This prints the address of the app. Open it on the phone, choose Share → Add to Home Screen, and add books from the installed app: on iPhone, Safari and the installed app keep separate storage.
+Open the published address, choose Share → Add to Home Screen, and add books from the installed app: on iPhone, Safari and the installed app keep separate storage.
 
 ## Where things are
 
@@ -38,5 +26,9 @@ This prints the address of the app. Open it on the phone, choose Share → Add t
 - `src/epub.ts` – opens and cleans EPUB files
 - `src/moods.ts` – the six emotions and how the mood map is drawn
 - `src/sound.ts` – ambient sounds and music links
-- `src/store.ts` – everything saved on the phone
-- `worker/index.ts` – the invite server
+- `src/store.ts` – everything saved on the device
+- `src/invite.ts` – packs a book club into a link and reads it back
+
+## The version with a server
+
+The `with-server` branch keeps the earlier version, where a small Cloudflare server stores book clubs. It adds an "I'm going" button with a participant count, edits that reach invites already sent, and message previews with the book cover.

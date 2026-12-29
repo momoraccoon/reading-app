@@ -12,8 +12,7 @@ import { errorText, toast } from './ui'
 
 createRoot(document.getElementById('root')!).render(<App />)
 
-// Friends opening an invite need neither the library nor the offline copy of the app.
-if (!location.pathname.startsWith('/c/')) {
-  load().catch((e) => toast(errorText(e)))
-  if (import.meta.env.PROD) void navigator.serviceWorker?.register('/sw.js')
-}
+load().catch((e) => toast(errorText(e)))
+
+// Friends opening an invite don't need an offline copy of the whole app.
+if (import.meta.env.PROD && !location.hash.startsWith('#/c/')) void navigator.serviceWorker?.register('sw.js')

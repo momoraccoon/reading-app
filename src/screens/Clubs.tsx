@@ -1,35 +1,13 @@
-import { useEffect, useState } from 'react'
-import { ApiError, call, formatDay, formatTime, type ClubView } from '../api'
-import { coverForInvite } from '../images'
+import { useState } from 'react'
+import { callLink, formatDay, formatTime, inviteUrl } from '../invite'
 import { go } from '../router'
 import { newId, removeClub, saveClub, useStore, type Book, type ClubEvent } from '../store'
-import { Cover, errorText, Icon, Link, Sheet, toast, Top } from '../ui'
+import { Cover, Icon, Link, Sheet, toast, Top } from '../ui'
 
 const HOURS = 3_600_000
-const going = (n: number) => (n === 0 ? 'No replies yet' : `${n} ${n === 1 ? 'friend' : 'friends'} going`)
-
-/** Brings the number of guests up to date; keeps the last known number when offline. */
-function useFreshCount(clubs: ClubEvent[]) {
-  const ids = clubs.map((c) => c.id).join()
-  useEffect(() => {
-    const refresh = () => {
-      if (document.visibilityState !== 'visible') return
-      for (const club of clubs) {
-        call<ClubView>(`/${club.id}`)
-          .then((v) => (v.guests === club.guests ? undefined : saveClub({ ...club, guests: v.guests })))
-          .catch(() => {})
-      }
-    }
-    refresh()
-    document.addEventListener('visibilitychange', refresh)
-    return () => document.removeEventListener('visibilitychange', refresh)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ids])
-}
 
 export function Clubs() {
   const { clubs, books } = useStore()
-  useFreshCount(clubs)
   const over = (c: ClubEvent) => +new Date(c.startsAt) + 3 * HOURS < Date.now()
   const sorted = [...clubs].sort((a, b) => a.startsAt.localeCompare(b.startsAt))
   const groups = [
@@ -61,7 +39,6 @@ export function Clubs() {
                     <div>
                       <h3>{c.title}</h3>
                       <p className="quiet">{formatDay(c.startsAt)}, {formatTime(c.startsAt)}</p>
-                      <p className="accent">{going(c.guests)}</p>
                     </div>
                   </Link>
                 </li>
@@ -78,9 +55,7 @@ export function ClubPage({ club }: { club: ClubEvent }) {
   const { books } = useStore()
   const book = books.find((b) => b.id === club.bookId)
   const [cancelling, setCancelling] = useState(false)
-  const [busy, setBusy] = useState(false)
-  useFreshCount([club])
-  const url = `${location.origin}/c/${club.id}`
+  const url = inviteUrl(club)
 
   async function share() {
     if (navigator.share) {
@@ -95,20 +70,7 @@ export function ClubPage({ club }: { club: ClubEvent }) {
       await navigator.clipboard.writeText(url)
       toast('Invite link copied')
     } catch {
-      toast('Could not copy. Press and hold the link below the button.')
-    }
-  }
-
-  async function cancel() {
-    setBusy(true)
-    try {
-      await call(`/${club.id}`, { method: 'DELETE', key: club.key })
-      go('/clubs', true)
-      await removeClub(club.id)
-    } catch (e) {
-      setBusy(false)
-      setCancelling(false)
-      toast(errorText(e))
+      toast('Could not copy. Press and hold the link instead.')
     }
   }
 
@@ -119,20 +81,19 @@ export function ClubPage({ club }: { club: ClubEvent }) {
         <Cover book={book ?? { title: club.title }} />
         <h1>{club.title}</h1>
         <p>{formatDay(club.startsAt)}<br />{formatTime(club.startsAt)}</p>
-        <p className="accent" role="status">{going(club.guests)}</p>
       </div>
       <button className="button primary" onClick={share}>Send the invite</button>
       <p className="invite-url">{url}</p>
       <ul className="actions">
         <li><a href={club.link} target="_blank" rel="noopener noreferrer">Join the call<Icon name="next" size={18} /></a></li>
         <li><button onClick={() => go(`/clubs/${club.id}/edit`)}>Edit details<Icon name="next" size={18} /></button></li>
-        <li><button className="danger" onClick={() => setCancelling(true)}>Cancel this club</button></li>
+        <li><button className="danger" onClick={() => setCancelling(true)}>Delete this club</button></li>
       </ul>
       {cancelling && (
-        <Sheet title="Cancel this club?" onClose={() => setCancelling(false)}>
+        <Sheet title="Delete this club?" onClose={() => setCancelling(false)}>
           <div className="stack">
-            <p className="quiet">The invite link will stop working. Friends are not notified, so let them know.</p>
-            <button className="button danger" disabled={busy} onClick={cancel}>Cancel this club</button>
+            <p className="quiet">It will disappear from your list. The invites you already sent will keep opening, so let your friends know.</p>
+            <button className="button danger" onClick={() => { go('/clubs', true); void removeClub(club.id) }}>Delete this club</button>
             <button className="button" onClick={() => setCancelling(false)}>Keep it</button>
           </div>
         </Sheet>
@@ -156,35 +117,21 @@ export function ClubForm({ club, bookId }: { club?: ClubEvent; bookId: string | 
   const [time, setTime] = useState(starts ? `${pad(starts.getHours())}:${pad(starts.getMinutes())}` : '19:00')
   const [link, setLink] = useState(club?.link ?? '')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
 
   async function submit() {
-    setError('')
-    setBusy(true)
-    try {
-      const startsAt = new Date(`${date}T${time}`)
-      if (isNaN(+startsAt)) throw new Error('Choose a date and time.')
-      const typed = link.trim()
-      const callLink = /^[a-z]+:\/\//i.test(typed) ? typed : `https://${typed}`
-      const key = club?.key ?? newId()
-      const { id } = await call<{ id: string }>(club ? `/${club.id}` : '', {
-        method: club ? 'PUT' : 'POST',
-        key,
-        body: {
-          title: title.trim(), bookTitle: book?.title ?? '', bookAuthor: book?.author ?? '',
-          startsAt: startsAt.toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          link: callLink, cover: book?.cover ? await coverForInvite(book.cover) : null,
-        },
-      })
-      await saveClub({
-        id, key, bookId: book?.id ?? '', title: title.trim(),
-        startsAt: startsAt.toISOString(), link: callLink, guests: club?.guests ?? 0,
-      })
-      go(`/clubs/${id}`, true)
-    } catch (e) {
-      setBusy(false)
-      setError(e instanceof ApiError && e.status === 403 ? 'This club can only be edited on the phone that created it.' : errorText(e))
-    }
+    const startsAt = new Date(`${date}T${time}`)
+    const href = callLink(link)
+    if (isNaN(+startsAt)) return setError('Choose a date and time.')
+    if (!href) return setError('That meeting link does not look right.')
+    const id = club?.id ?? newId()
+    await saveClub({
+      id, bookId: book?.id ?? '', title: title.trim(),
+      // Kept with the club, so the invite still works if the book is removed later.
+      bookTitle: book?.title ?? club?.bookTitle ?? '', bookAuthor: book?.author ?? club?.bookAuthor ?? '',
+      startsAt: startsAt.toISOString(), link: href,
+    })
+    go(`/clubs/${id}`, true)
+    if (club) toast('Saved. Send the invite again so friends get the changes.')
   }
 
   return (
@@ -216,7 +163,7 @@ export function ClubForm({ club, bookId }: { club?: ClubEvent; bookId: string | 
           <input required inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="meet.google.com/…" value={link} onChange={(e) => setLink(e.target.value)} />
         </label>
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="button primary" disabled={busy}>{busy ? 'Saving…' : club ? 'Save changes' : 'Create invite'}</button>
+        <button className="button primary" >{club ? 'Save changes' : 'Create invite'}</button>
       </form>
     </main>
   )

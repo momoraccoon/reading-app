@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "reading-app", "runtimeExecutable": "npm", "runtimeArgs": ["run", "server"], "port": 8787 }
+    { "name": "reading-app", "runtimeExecutable": "npm", "runtimeArgs": ["run", "preview"], "port": 4173 }
   ]
 }

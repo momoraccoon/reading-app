@@ -102,7 +102,7 @@ export function Top({ title, fallback = '/', children }: { title?: string; fallb
 
 export function Link({ to, className, children, ...rest }: { to: string; className?: string; children: ReactNode; 'aria-label'?: string; 'aria-current'?: 'page' }) {
   return (
-    <a href={to} className={className} {...rest} onClick={(e) => {
+    <a href={'#' + to} className={className} {...rest} onClick={(e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey) return
       e.preventDefault()
       go(to)

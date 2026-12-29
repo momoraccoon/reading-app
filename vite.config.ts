@@ -9,12 +9,14 @@ function serviceWorker(): Plugin {
       const files = Object.keys(bundle).filter(
         (f) => /\.(js|css|woff2)$/.test(f) && !/vietnamese|greek/.test(f),
       )
-      const version = ['v2', ...files].join('|').split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)
+      const version = ['static-2', ...files].join('|').split('').reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)
       this.emitFile({
         type: 'asset',
         fileName: 'sw.js',
         source: `const CACHE = 'reading-${version}'
-const FILES = ${JSON.stringify(['/', '/manifest.webmanifest', '/icon-192.png', ...files.map((f) => '/' + f)])}
+// Files are the same for everyone, whatever the host's Vary header says.
+const ANY = { ignoreVary: true }
+const FILES = ${JSON.stringify(['./', 'manifest.webmanifest', 'icon-192.png', ...files])}
 self.addEventListener('install', (e) => {
   self.skipWaiting()
   // While a new version is going live, a missing file can come back as the HTML page.
@@ -22,24 +24,23 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => Promise.all(FILES.map(async (f) => {
     const r = await fetch(f, { cache: 'reload' })
     const html = (r.headers.get('content-type') || '').includes('text/html')
-    if (!r.ok || html !== (f === '/')) throw new Error('Not ready: ' + f)
+    if (!r.ok || html !== (f === './')) throw new Error('Not ready: ' + f)
     await c.put(f, r)
   }))))
 })
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('reading-') && k !== CACHE).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()))
 })
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url)
   if (e.request.method !== 'GET' || url.origin !== location.origin) return
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/c/')) return
   if (e.request.mode === 'navigate') {
-    e.respondWith(fetch(e.request).catch(() => caches.match('/')))
+    e.respondWith(fetch(e.request).catch(() => caches.match('./', ANY)))
     return
   }
-  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)))
+  e.respondWith(caches.match(e.request, ANY).then((hit) => hit || fetch(e.request)))
 })
 `,
       })
@@ -49,6 +50,6 @@ self.addEventListener('fetch', (e) => {
 
 export default defineConfig({
   plugins: [react(), serviceWorker()],
-  // The invite server runs next to Vite during development (npm run server).
-  server: { proxy: { '/api': 'http://localhost:8787' } },
+  // Relative addresses, so the app works at github.io/<any-name>/.
+  base: './',
 })

@@ -239,7 +239,7 @@ mark { color: inherit; background: color-mix(in srgb, var(--mood) 27%, transpare
 .shelf.small [aria-pressed='true'] { opacity: 1; }
 .shelf.small [aria-pressed='true'] .cover { outline: 2px solid var(--sand); outline-offset: 2px; }
 .shelf.small span { display: block; margin-top: 8px; font-size: 13px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.invite-url { margin-top: 12px; text-align: center; font-size: 14px; color: var(--quiet); overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.invite-url { margin-top: 12px; text-align: center; font-size: 14px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; -webkit-user-select: all; }
 .invite { display: grid; justify-items: center; align-content: center; gap: 14px; text-align: center; padding-bottom: 40px; }
 .invite .cover { width: min(52vw, 210px); margin: 8px 0 10px; box-shadow: 0 24px 60px rgb(0 0 0 / 0.55); }
 .invite .when { font-size: 19px; }

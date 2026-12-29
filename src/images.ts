@@ -30,12 +30,6 @@ export async function makeCover(image: Blob, showTitle: boolean): Promise<Cover>
   return { image: blob, showTitle, tone: sum / n > 140 ? 'light' : 'dark' }
 }
 
-/** A small copy of the cover to send along with a club invite. */
-export async function coverForInvite(cover: Cover) {
-  const { canvas } = await toCanvas(cover.image, 600)
-  return canvas.toDataURL('image/jpeg', 0.8)
-}
-
 const urls = new WeakMap<Blob, string>()
 export function blobUrl(blob: Blob) {
   let url = urls.get(blob)

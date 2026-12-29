@@ -16,7 +16,7 @@ export function App() {
   const invite = area === 'c' && id
   return (
     <>
-      {invite ? <Invite id={id} /> : <Screens area={area} id={id} action={action} query={url.searchParams} />}
+      {invite ? <Invite code={id} /> : <Screens area={area} id={id} action={action} query={url.searchParams} />}
       {!id && area !== 'c' && <Tabs path={url.pathname} />}
       <Toast />
     </>
