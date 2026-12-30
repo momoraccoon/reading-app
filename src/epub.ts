@@ -68,15 +68,6 @@ export async function parseEpub(file: File): Promise<ParsedBook> {
   })
   const read = (path: string) => (zip[path] ? strFromU8(zip[path]) : undefined)
 
-  const encryption = read('META-INF/encryption.xml')
-  if (encryption) {
-    // Obfuscated fonts are harmless. Anything else means the text itself is locked.
-    const locked = all(parseXml(encryption), 'EncryptionMethod').some(
-      (m) => !/obfuscation|font/i.test(m.getAttribute('Algorithm') ?? ''),
-    )
-    if (locked) throw new Error('This book is copy-protected (DRM), so it can only open in the store app it came from.')
-  }
-
   const container = read('META-INF/container.xml')
   const opfPath = container && all(parseXml(container), 'rootfile')[0]?.getAttribute('full-path')
   const opfSource = opfPath && read(opfPath)
